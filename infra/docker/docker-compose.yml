@@ -1,0 +1,626 @@
+#version: '3.9'
+
+# ============================================================================
+# Hub Digital Wendii — Phase 0
+# Infrastructure + point d'entrée S22 (proxy Nginx + validateur JWT)
+# Les microservices applicatifs (S01, S02, S03, S17, S20, S21) tournent
+# en dehors de ce Compose via `pnpm dev` (cf. étape 1), sauf S22 qui est
+# conteneurisé ici car c'est le point d'accès unique.
+# ============================================================================
+
+networks:
+  wendii-net:
+    driver: bridge
+
+volumes:
+  pg_data:
+  rabbitmq_data:
+  keycloak_data:
+  vault_data:
+  prometheus_data:
+  grafana_data:
+
+services:
+  # --------------------------------------------------------------------------
+  # INFRASTRUCTURE
+  # --------------------------------------------------------------------------
+  postgres:
+    image: postgres:16
+    container_name: wendii-postgres
+    environment:
+      POSTGRES_USER: wendii
+      POSTGRES_PASSWORD: wendii_dev
+      POSTGRES_DB: postgres
+    ports: ['5433:5432']
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks: [wendii-net]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U wendii -d postgres']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: wendii-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports: ['5672:5672', '15672:15672']
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks: [wendii-net]
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  keycloak:
+    build:
+      context: ./keycloak
+      dockerfile: Dockerfile
+    image: wendii/keycloak-curl:24.0
+    container_name: wendii-keycloak
+    command: start-dev --import-realm
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      # Active les endpoints /health/ready et /health/live
+      KC_HEALTH_ENABLED: "true"
+      # En Keycloak 24, le management (health) écoute sur 9000 par défaut
+      KC_HTTP_MANAGEMENT_PORT: "9000"
+    ports:
+      - '8080:8080'
+      - '9000:9000'    # port management (health/metrics)
+    volumes:
+      - keycloak_data:/opt/keycloak/data
+      - ./keycloak/realm-wendii.json:/opt/keycloak/data/import/realm-wendii.json:ro
+    networks: [wendii-net]
+    healthcheck:
+      # curl est installé par l'image dérivée (voir Dockerfile ci-dessous)
+      # test: ['CMD-SHELL', 'curl -fsS http://localhost:9000/health/ready || exit 1']
+      test: ['CMD-SHELL', 'curl -fsS http://localhost:8080/health/ready || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+  vault:
+    image: hashicorp/vault:1.15
+    container_name: wendii-vault
+    cap_add: [IPC_LOCK]
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: root
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports: ['8200:8200']
+    volumes:
+      - vault_data:/vault/file
+    networks: [wendii-net]
+
+  temporal:
+    image: temporalio/auto-setup:latest
+    container_name: wendii-temporal
+    ports: ['7233:7233']
+    networks: [wendii-net]
+
+  temporal-ui:
+    image: temporalio/ui:latest
+    container_name: wendii-temporal-ui
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    ports: ['8233:8080']
+    depends_on: [temporal]
+    networks: [wendii-net]
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: wendii-otel
+    ports: ['4317:4317', '4318:4318']
+    networks: [wendii-net]
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: wendii-prometheus
+    ports: ['9090:9090']
+    volumes:
+      - prometheus_data:/prometheus
+    networks: [wendii-net]
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: wendii-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SERVER_HTTP_PORT: 3000
+    ports: ['3001:3000']   # 3001 côté hôte car S21 occupe 3000
+    volumes:
+      - grafana_data:/var/lib/grafana
+    depends_on: [prometheus]
+    networks: [wendii-net]
+
+  # --------------------------------------------------------------------------
+  # S22 — POINT D'ENTRÉE UNIQUE (Phase 0)
+  # --------------------------------------------------------------------------
+  # 1) Validateur JWT (auth_request) — Node.js, vérifie la signature via JWKS
+  #    Keycloak et injecte X-User-Id / X-User-Roles à Nginx.
+  # 2) Nginx — TLS, auth_request, rate-limit, routage L7 vers S21.
+  #
+  # En dev, S21 tourne hors Compose (pnpm --filter s21-ux-service dev) sur
+  # le port 3000 de la machine hôte. Depuis un conteneur Docker, on y accède
+  # via `host.docker.internal` (Mac/Windows) ou `172.17.0.1` (Linux).
+  # --------------------------------------------------------------------------
+  s22-proxy:
+    image: nginx:1.27-alpine
+    container_name: s22-proxy
+    ports: ['8443:443']
+    volumes:
+      - ../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../nginx/certs:/etc/nginx/certs:ro
+    depends_on:
+      s22-auth-validator:
+        condition: service_healthy
+    extra_hosts:
+      # Permet à Nginx de joindre S21 qui tourne sur l'hôte (pnpm dev)
+      - 'host.docker.internal:host-gateway'
+    networks: [wendii-net]
+    restart: unless-stopped
+  # --------------------------------------------------------------------------
+  # MICROSERVICES MÉTIER — PHASE 0
+  # --------------------------------------------------------------------------
+  # Chaque service a sa base dédiée, applique ses migrations au démarrage
+  # (one-shot *-migrate), puis démarre. Les dépendances sont vérifiées
+  # par healthcheck (Postgres, RabbitMQ, Keycloak) avant lancement.
+
+  # --- Migrations S01 (one-shot, s'arrête après succès) ---
+  s01-migrate:
+    build:
+      context: ../..
+      dockerfile: apps/s01-partner-referential/Dockerfile
+      target: migrate
+    image: wendii/s01-partner-referential:latest
+    container_name: s01-migrate
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s01?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [wendii-net]
+    restart: "no"
+
+  # --- S01 partner-referential-service ---
+  s01-partner-referential:
+    build:
+      context: ../..
+      dockerfile: apps/s01-partner-referential/Dockerfile
+      #target: runtime
+    image: wendii/s01-partner-referential:latest
+    container_name: s01-partner-referential
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      SERVICE_NAME: s01-partner-referential
+      LOG_LEVEL: info
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s01?schema=public
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      AMQP_EXCHANGE: wendii.events
+      # JWKS_URI : interne (le service joint Keycloak par le DNS Docker)
+      JWKS_URI: http://keycloak:8080/realms/wendii/protocol/openid-connect/certs
+      # JWT_ISSUER : valeur EXACTE de l'`iss` dans le token.
+      # En dev, les tokens sont émis via http://localhost:8080 (navigateur),
+      # donc l'issuer est localhost — même si en interne on joint keycloak:8080.
+      JWT_ISSUER: http://localhost:8080/realms/wendii
+      JWT_AUDIENCE: s21-bff
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: s01-partner-referential
+    expose: ['3001']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      s01-migrate:
+        condition: service_completed_successfully
+    networks: [wendii-net]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://localhost:3001/health')
+          .then(r => process.exit(r.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # --- Migrations S02 (one-shot) ---
+  s02-migrate:
+    build:
+      context: ../..
+      dockerfile: apps/s02-leader-registry/Dockerfile
+      target: migrate
+    image: wendii/s02-leader-registry:latest
+    container_name: s02-migrate
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s02?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [wendii-net]
+    restart: "no"
+
+  # --- S02 leader-registry-service ---
+  s02-leader-registry:
+    build:
+      context: ../..
+      dockerfile: apps/s02-leader-registry/Dockerfile
+      #target: runtime
+    image: wendii/s02-leader-registry:latest
+    container_name: s02-leader-registry
+    environment:
+      NODE_ENV: production
+      PORT: 3002
+      SERVICE_NAME: s02-leader-registry
+      LOG_LEVEL: info
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s02?schema=public
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      AMQP_EXCHANGE: wendii.events
+      # S02 lit ses paramètres via événements S01, mais peut aussi interroger
+      # S01 en direct pour la cohérence de fenêtre (fallback).
+      S01_BASE_URL: http://s01-partner-referential:3001
+      JWKS_URI: http://keycloak:8080/realms/wendii/protocol/openid-connect/certs
+      JWT_ISSUER: http://localhost:8080/realms/wendii
+      JWT_AUDIENCE: s21-bff
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: s02-leader-registry
+    expose: ['3002']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      s02-migrate:
+        condition: service_completed_successfully
+      s01-partner-referential:
+        condition: service_healthy   # S02 peut attendre S01 (paramètres)
+    networks: [wendii-net]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://localhost:3002/health')
+          .then(r => process.exit(r.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+  s03-migrate:
+    build:
+      context: ../..
+      dockerfile: apps/s03-capacity-ledger/Dockerfile
+      target: migrate
+    image: wendii/s03-capacity-ledger:latest-migrate
+    container_name: s03-migrate
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s03?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [wendii-net]
+    restart: "no"
+
+  s03-capacity-ledger:
+    build:
+      context: ../..
+      dockerfile: apps/s03-capacity-ledger/Dockerfile
+      #target: runtime
+    image: wendii/s03-capacity-ledger:latest
+    container_name: s03-capacity-ledger
+    environment:
+      NODE_ENV: production
+      PORT: 3003
+      SERVICE_NAME: s03-capacity-ledger
+      LOG_LEVEL: info
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s03?schema=public
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      AMQP_EXCHANGE: wendii.events
+      JWKS_URI: http://keycloak:8080/realms/wendii/protocol/openid-connect/certs
+      JWT_ISSUER: http://localhost:8080/realms/wendii
+      JWT_AUDIENCE: s21-bff
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: s03-capacity-ledger
+    expose: ['3003']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      s03-migrate:
+        condition: service_completed_successfully
+    networks: [wendii-net]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://localhost:3003/health')
+          .then(r => process.exit(r.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+  s22-auth-validator:
+    build:
+      context: ../../apps/s22-proxy-service/validator
+      dockerfile: Dockerfile
+    container_name: s22-auth-validator
+    environment:
+      PORT: 4000
+      JWKS_URI: http://keycloak:8080/realms/wendii/protocol/openid-connect/certs
+      JWT_ISSUER: http://keycloak:8080/realms/wendii
+      JWT_ISSUER_ALT: http://localhost:8080/realms/wendii
+      JWT_AUDIENCE: s21-bff
+      LOG_LEVEL: info
+    expose: ['4000']
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    networks: [wendii-net]
+    healthcheck:
+      # Node 23 a fetch global (comme Node 18+) : aucun outil externe requis.
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://localhost:4000/health')
+          .then(r => process.exit(r.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+  # --- S21 — BFF / portail ---
+  s21-migrate:
+    build:
+      context: ../..
+      dockerfile: apps/s21-ux-service/Dockerfile
+      target: migrate
+    image: wendii/s21-ux-service:latest-migrate
+    container_name: s21-migrate
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s21?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [wendii-net]
+    restart: "no"
+
+  s21-ux-service:
+    build:
+      context: ../..
+      dockerfile: apps/s21-ux-service/Dockerfile
+      target: runtime
+    image: wendii/s21-ux-service:latest
+    container_name: s21-ux-service
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      SERVICE_NAME: s21-ux-service
+      LOG_LEVEL: info
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s21?schema=public
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      AMQP_EXCHANGE: wendii.events
+      JWKS_URI: http://keycloak:8080/realms/wendii/protocol/openid-connect/certs
+      JWT_ISSUER: http://localhost:8080/realms/wendii
+      JWT_AUDIENCE: s21-bff
+      S01_BASE_URL: http://s01-partner-referential:3001
+      S02_BASE_URL: http://s02-leader-registry:3002
+      S03_BASE_URL: http://s03-capacity-ledger:3003
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: s21-ux-service
+    ports: ['3000:3000']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      s21-migrate:
+        condition: service_completed_successfully
+      s01-partner-referential:
+        condition: service_healthy
+      s02-leader-registry:
+        condition: service_healthy
+      s03-capacity-ledger:
+        condition: service_healthy
+    networks: [wendii-net]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://localhost:3000/health')
+          .then(r => process.exit(r.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # --------------------------------------------------------------------------
+  # S20 — INTEGRATION GATEWAY
+  # --------------------------------------------------------------------------
+  # Passerelle d'intégration partenaires : envoi des propositions d'apérition,
+  # réception des cotations (webhook + saisie manuelle), traçabilité des appels.
+  # Consomme `leader.proposal.sent` (S02) pour déclencher les dispatches.
+  # --------------------------------------------------------------------------
+
+  # --- Migrations S20 (one-shot) ---
+  s20-migrate:
+    build:
+      context: ../..
+      dockerfile: apps/s20-integration-gateway/Dockerfile
+      target: migrate
+    image: wendii/s20-integration-gateway:latest-migrate    # ← tag distinct
+    container_name: s20-migrate
+    command: ["npx", "prisma", "migrate", "deploy"]         # ← explicite
+    environment:
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s20?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [wendii-net]
+    restart: "no"
+
+  # --- S20 integration-gateway-service ---
+  s20-integration-gateway:
+    build:
+      context: ../..
+      dockerfile: apps/s20-integration-gateway/Dockerfile
+      target: runtime                                       # ← explicite
+    image: wendii/s20-integration-gateway:latest            # ← tag runtime
+    container_name: s20-integration-gateway
+    environment:
+      NODE_ENV: production
+      PORT: 3020
+      SERVICE_NAME: s20-integration-gateway
+      LOG_LEVEL: info
+
+      # Base dédiée (database per service)
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s20?schema=public
+
+      # Bus d'événements
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      AMQP_EXCHANGE: wendii.events
+
+      # Auth : JWKS interne (DNS Docker) / issuer PUBLIC (valeur exacte du `iss` du token)
+      JWKS_URI: http://keycloak:8080/realms/wendii/protocol/openid-connect/certs
+      JWT_ISSUER: http://localhost:8080/realms/wendii
+      JWT_AUDIENCE: s21-bff
+
+      # Webhook partenaire (Phase 0 : secret global ; Phase 1 : Vault par partenaire)
+      S20_WEBHOOK_SECRET: dev-webhook-secret
+
+      # Vault (Phase 1 - non utilisé en Phase 0, mais exposé pour la suite)
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: root
+
+      # OTel
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: s20-integration-gateway
+    expose: ['3020']                                        # pas de port hôte
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      s20-migrate:
+        condition: service_completed_successfully
+      # S20 consomme leader.proposal.sent → S02 doit être prêt
+      s02-leader-registry:
+        condition: service_healthy
+    networks: [wendii-net]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://localhost:3020/health')
+          .then(r => process.exit(r.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+  # --- S17 — journal d'audit (sink de tous les événements) ---
+  s17-migrate:
+    build:
+      context: ../..
+      dockerfile: apps/s17-audit/Dockerfile
+      target: migrate
+    image: wendii/s17-audit:latest-migrate
+    container_name: s17-migrate
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s17?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [wendii-net]
+    restart: "no"
+
+  s17-audit:
+    build:
+      context: ../..
+      dockerfile: apps/s17-audit/Dockerfile
+      target: runtime
+    image: wendii/s17-audit:latest
+    container_name: s17-audit
+    environment:
+      NODE_ENV: production
+      PORT: 3017
+      SERVICE_NAME: s17-audit
+      LOG_LEVEL: info
+      DATABASE_URL: postgresql://wendii:wendii_dev@postgres:5432/wendii_s17?schema=public
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      AMQP_EXCHANGE: wendii.events
+      JWKS_URI: http://keycloak:8080/realms/wendii/protocol/openid-connect/certs
+      JWT_ISSUER: http://localhost:8080/realms/wendii
+      JWT_AUDIENCE: s21-bff
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_SERVICE_NAME: s17-audit
+    expose: ['3017']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      s17-migrate:
+        condition: service_completed_successfully
+    networks: [wendii-net]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://localhost:3017/health')
+          .then(r => process.exit(r.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+  

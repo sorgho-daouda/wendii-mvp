@@ -1,0 +1,198 @@
+asyncapi: 2.6.0
+info:
+  title: Wendii Event Bus
+  version: 1.0.0
+  description: |
+    Catalogue des événements métier et techniques du Hub Wendii.
+    Bus : RabbitMQ (exchange topic wendii.events).
+    Format : CloudEvents 1.0.
+servers:
+  production:
+    url: amqp://rabbitmq:5672
+    protocol: amqp
+    description: RabbitMQ de production
+
+defaultContentType: application/json
+
+channels:
+  dossier.submitted:
+    description: Un dossier a été soumis par l'usager
+    subscribe:
+      operationId: onDossierSubmitted
+      message:
+        $ref: '#/components/messages/DossierSubmitted'
+
+  dossier.qualified:
+    description: Un dossier a été qualifié (KYC, complétude, exposition)
+    subscribe:
+      operationId: onDossierQualified
+      message:
+        $ref: '#/components/messages/DossierQualified'
+
+  routing.decided:
+    description: Décision de routage émise par S06
+    subscribe:
+      operationId: onRoutingDecided
+      message:
+        $ref: '#/components/messages/RoutingDecided'
+
+  quotation.reference.issued:
+    description: Cotation de référence émise par S07
+    subscribe:
+      operationId: onQuotationReferenceIssued
+      message:
+        $ref: '#/components/messages/QuotationReferenceIssued'
+
+  scenario.ready:
+    description: Un scénario consolidé est prêt à être présenté
+    subscribe:
+      operationId: onScenarioReady
+      message:
+        $ref: '#/components/messages/ScenarioReady'
+
+  policy.issued:
+    description: Une police a été émise
+    subscribe:
+      operationId: onPolicyIssued
+      message:
+        $ref: '#/components/messages/PolicyIssued'
+
+components:
+  messages:
+    DossierSubmitted:
+      name: DossierSubmitted
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/CloudEventDossierSubmitted'
+
+    DossierQualified:
+      name: DossierQualified
+      payload:
+        $ref: '#/components/schemas/CloudEventDossierQualified'
+
+    RoutingDecided:
+      name: RoutingDecided
+      payload:
+        $ref: '#/components/schemas/CloudEventRoutingDecided'
+
+    QuotationReferenceIssued:
+      name: QuotationReferenceIssued
+      payload:
+        $ref: '#/components/schemas/CloudEventQuotationReferenceIssued'
+
+    ScenarioReady:
+      name: ScenarioReady
+      payload:
+        $ref: '#/components/schemas/CloudEventScenarioReady'
+
+    PolicyIssued:
+      name: PolicyIssued
+      payload:
+        $ref: '#/components/schemas/CloudEventPolicyIssued'
+
+  schemas:
+    CloudEventBase:
+      type: object
+      required: [id, source, type, time, subject, data]
+      properties:
+        id: { type: string, format: uuid }
+        source: { type: string }
+        type: { type: string }
+        time: { type: string, format: date-time }
+        subject: { type: string }
+        datacontenttype: { type: string, default: application/json }
+        data: { type: object }
+
+    CloudEventDossierSubmitted:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventBase'
+        - type: object
+          properties:
+            type: { const: dossier.submitted }
+            data:
+              type: object
+              properties:
+                dossierId: { type: string, format: uuid }
+                formId: { type: string }
+                branch: { type: string }
+                category: { type: string }
+                sommeAssuree: { type: number }
+
+    CloudEventDossierQualified:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventBase'
+        - type: object
+          properties:
+            type: { const: dossier.qualified }
+            data:
+              type: object
+              properties:
+                dossierId: { type: string }
+                score: { type: number }
+                exposition:
+                  type: object
+                  properties:
+                    sommeAssuree: { type: number }
+                    pml: { type: number }
+                    cumulZone: { type: number }
+
+    CloudEventRoutingDecided:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventBase'
+        - type: object
+          properties:
+            type: { const: routing.decided }
+            data:
+              type: object
+              properties:
+                dossierId: { type: string }
+                leader: { type: object }
+                eligibleScenarios:
+                  type: array
+                  items: { type: string, enum: [SC-R, SC-C, SC-M, SC-D] }
+                ruleSetVersion: { type: string }
+
+    CloudEventQuotationReferenceIssued:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventBase'
+        - type: object
+          properties:
+            type: { const: quotation.reference.issued }
+            data:
+              type: object
+              properties:
+                dossierId: { type: string }
+                quotationId: { type: string }
+                prime: { type: number }
+                devise: { type: string }
+
+    CloudEventScenarioReady:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventBase'
+        - type: object
+          properties:
+            type: { const: scenario.ready }
+            data:
+              type: object
+              properties:
+                dossierId: { type: string }
+                scenarioId: { type: string }
+                type: { type: string }
+                proposition:
+                  type: object
+
+    CloudEventPolicyIssued:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventBase'
+        - type: object
+          properties:
+            type: { const: policy.issued }
+            data:
+              type: object
+              properties:
+                dossierId: { type: string }
+                policeId: { type: string }
+                numeroPolice: { type: string }
+                intervenants:
+                  type: array
+                  items: { type: object }

@@ -1,0 +1,237 @@
+openapi: 3.0.3
+info:
+  title: S04 — Intake Service
+  version: 1.0.0
+  description: |
+    Capture du besoin. Gère les 72 formulaires CIMA,
+    les brouillons, l'import CSV de flotte.
+servers:
+  - url: http://localhost:3004
+    description: Développement
+  - url: https://api.wendii.example/v1
+    description: Production
+security:
+  - BearerAuth: []
+tags:
+  - name: Formulaires
+  - name: Dossiers
+  - name: Flotte
+
+paths:
+  /v1/forms:
+    get:
+      summary: Lister les formulaires disponibles
+      tags: [Formulaires]
+      parameters:
+        - name: branch
+          in: query
+          schema: { type: string }
+        - name: category
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Liste des formulaires
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/FormSummary' }
+
+  /v1/forms/{id}:
+    get:
+      summary: Obtenir la définition JSON Schema d'un formulaire
+      tags: [Formulaires]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Définition du formulaire
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FormDefinition' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/dossiers:
+    post:
+      summary: Créer un dossier-risque
+      tags: [Dossiers]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DossierCreate' }
+      responses:
+        '201':
+          description: Dossier créé
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dossier' }
+
+  /v1/dossiers/{id}:
+    get:
+      summary: Obtenir un dossier
+      tags: [Dossiers]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Dossier
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dossier' }
+
+  /v1/dossiers/{id}/answers:
+    patch:
+      summary: Mettre à jour les réponses au formulaire
+      tags: [Dossiers]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AnswersPatch' }
+      responses:
+        '200':
+          description: Réponses mises à jour
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dossier' }
+
+  /v1/dossiers/{id}/submit:
+    post:
+      summary: Soumettre le dossier (déclenche la qualification)
+      tags: [Dossiers]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '202':
+          description: Dossier soumis, événement dossier.submitted émis
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dossier' }
+
+  /v1/dossiers/{id}/fleet-imports:
+    post:
+      summary: Importer un CSV de flotte (asynchrone)
+      tags: [Flotte]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '202':
+          description: Import accepté, traitement asynchrone
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  importId: { type: string, format: uuid }
+                  status: { type: string, enum: [PENDING, PROCESSING] }
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    FormSummary:
+      type: object
+      properties:
+        id: { type: string }
+        code: { type: string }
+        branch: { type: string }
+        category: { type: string }
+        version: { type: string }
+        label: { type: string }
+
+    FormDefinition:
+      type: object
+      properties:
+        id: { type: string }
+        version: { type: string }
+        schema: { type: object, description: JSON Schema }
+        uiSchema: { type: object }
+
+    DossierCreate:
+      type: object
+      required: [formId, branch, category]
+      properties:
+        formId: { type: string }
+        branch: { type: string }
+        category: { type: string }
+        preneur:
+          type: object
+          properties:
+            type: { type: string, enum: [PERSONNE_PHYSIQUE, PERSONNE_MORALE] }
+            identifiant: { type: string }
+            nom: { type: string }
+            raisonSociale: { type: string }
+            telephone: { type: string }
+            email: { type: string, format: email }
+
+    AnswersPatch:
+      type: object
+      properties:
+        answers: { type: object }
+
+    Dossier:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        statut:
+          type: string
+          enum: [BROUILLON, SOUMIS, QUALIFIE, ROUTE, EN_COTATION, PLACE, CHOISI, EMIS, REJETE]
+        formId: { type: string }
+        branch: { type: string }
+        category: { type: string }
+        preneur: { type: object }
+        answers: { type: object }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+  responses:
+    NotFound:
+      description: Ressource introuvable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    Error:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: array, items: { type: string } }
+        timestamp: { type: string, format: date-time }

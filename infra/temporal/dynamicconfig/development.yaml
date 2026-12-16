@@ -1,0 +1,19 @@
+# Configuration dynamique Temporal — développement
+# En Phase 0, Temporal n'est utilisé que par S15 (non déployé).
+# Cette config prépare l'arrivée des workflows S08/S13 en Phase 1.
+
+frontend.enableClientVersionCheck:
+  - value: true
+    constraints: {}
+
+system.forceSearchAttributesCacheRefreshOnRead:
+  - value: true
+    constraints: {}
+
+limit.maxIDLength:
+  - value: 255
+    constraints: {}
+
+system.enableParentClosePolicyMetrics:
+  - value: true
+    constraints: {}

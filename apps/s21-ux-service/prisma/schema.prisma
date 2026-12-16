@@ -1,0 +1,79 @@
+generator client {
+  provider = "prisma-client-js"
+  // sortie par défaut : node_modules/.prisma/client
+    binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Miroir léger de l'identité Keycloak (création lazy au 1er appel à /bff/me)
+model PortalUser {
+  id          String    @id @default(uuid())
+  keycloakSub String    @unique @map("keycloak_sub")
+  email       String    @unique
+  displayName String?   @map("display_name")
+  role        String                    // USAGER, APPORTEUR, ASSUREUR, REGULATEUR, ADMIN
+  partnerId   String?   @map("partner_id")
+  lastLoginAt DateTime? @map("last_login_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  preferences UserPreference[]
+
+  @@index([role])
+  @@map("portal_user")
+}
+
+model UserPreference {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  key       String
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user PortalUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@map("user_preference")
+}
+
+// Cache de vues agrégées (TTL court, invalidé sur événement)
+model ViewCache {
+  id        String   @id @default(uuid())
+  cacheKey  String   @unique @map("cache_key")
+  payload   Json
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([expiresAt])
+  @@map("view_cache")
+}
+
+// Journal des actions utilisateur côté portail (devoir de conseil, RG-11)
+model PortalActionLog {
+  id         String   @id @default(uuid())
+  userId     String?  @map("user_id")
+  action     String   // VIEW_PROPOSALS, COMPARE, CHOOSE...
+  dossierId  String?  @map("dossier_id")
+  payload    Json?
+  occurredAt DateTime @default(now()) @map("occurred_at")
+
+  @@index([userId])
+  @@index([dossierId])
+  @@map("portal_action_log")
+}
+
+// Outbox transactionnel
+model OutboxEntry {
+  id          String    @id @default(uuid())
+  eventType   String    @map("event_type")
+  subject     String
+  payload     String
+  createdAt   DateTime  @default(now()) @map("created_at")
+  publishedAt DateTime? @map("published_at")
+
+  @@index([publishedAt])
+  @@map("outbox_entry")
+}

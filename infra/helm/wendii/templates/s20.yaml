@@ -1,0 +1,70 @@
+{{- if .Values.s20.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wendii.fullname" (dict "Release" .Release "component" "s20") }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "wendii.labels" . | nindent 4 }}
+    app.kubernetes.io/component: s20
+spec:
+  replicas: {{ .Values.s20.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "wendii.selectorLabels" (dict "Release" .Release "component" "s20") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "wendii.selectorLabels" (dict "Release" .Release "component" "s20") | nindent 8 }}
+    spec:
+      containers:
+        - name: s20
+          image: "{{ .Values.global.imageRegistry }}/s20-integration-gateway:{{ .Values.global.imageTag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.s20.port }}
+          env:
+            {{- include "wendii.commonEnv" . | nindent 12 }}
+            - name: PORT
+              value: {{ .Values.s20.port | quote }}
+            - name: SERVICE_NAME
+              value: "s20-integration-gateway"
+            - name: S20_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.s20.webhookSecretName }}
+                  key: secret
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.s20.databaseSecretName }}
+                  key: url
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s20-integration-gateway
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "wendii.labels" . | nindent 4 }}
+    app.kubernetes.io/component: s20
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "wendii.selectorLabels" (dict "Release" .Release "component" "s20") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.s20.port }}
+      targetPort: http
+{{- end }}

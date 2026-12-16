@@ -1,0 +1,67 @@
+{{- if .Values.s02.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wendii.fullname" (dict "Release" .Release "component" "s02") }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "wendii.labels" . | nindent 4 }}
+    app.kubernetes.io/component: s02
+spec:
+  replicas: {{ .Values.s02.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "wendii.selectorLabels" (dict "Release" .Release "component" "s02") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "wendii.selectorLabels" (dict "Release" .Release "component" "s02") | nindent 8 }}
+    spec:
+      containers:
+        - name: s02
+          image: "{{ .Values.global.imageRegistry }}/s02-leader-registry:{{ .Values.global.imageTag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.s02.port }}
+          env:
+            {{- include "wendii.commonEnv" . | nindent 12 }}
+            - name: PORT
+              value: {{ .Values.s02.port | quote }}
+            - name: SERVICE_NAME
+              value: "s02-leader-registry"
+            - name: S01_BASE_URL
+              value: "http://s01-partner-referential:{{ .Values.s01.port }}"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.s02.databaseSecretName }}
+                  key: url
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s02-leader-registry
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "wendii.labels" . | nindent 4 }}
+    app.kubernetes.io/component: s02
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "wendii.selectorLabels" (dict "Release" .Release "component" "s02") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.s02.port }}
+      targetPort: http
+{{- end }}

@@ -1,0 +1,57 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: wendii-local
+    environment: dev
+
+scrape_configs:
+  # Prometheus lui-même
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # OTel collector (métriques OTLP exportées)
+  - job_name: otel-collector
+    static_configs:
+      - targets: ['otel-collector:8889']
+
+  # Services Wendii — endpoints /metrics exposés (à ajouter dans chaque service)
+  # En Phase 0, on scrape /health en HTTP probe en attendant des /metrics
+  - job_name: s01
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['s01-partner-referential:3001']
+    # Si /metrics n'existe pas encore, aucune métrique ne sera collectée ;
+    # le target sera UP mais sans samples.
+
+  - job_name: s02
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['s02-leader-registry:3002']
+
+  - job_name: s03
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['s03-capacity-ledger:3003']
+
+  - job_name: s17
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['s17-audit:3017']
+
+  - job_name: s20
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['s20-integration-gateway:3020']
+
+  - job_name: s21
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['s21-ux-service:3000']
+
+  # RabbitMQ (plugin prometheus doit être activé dans le conteneur)
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ['rabbitmq:15692']
+    # Nécessite : rabbitmq-plugins enable rabbitmq_prometheus

@@ -1,0 +1,43 @@
+# ---------- étape 1 : build ----------
+FROM node:23-alpine AS build
+WORKDIR /app
+RUN npm install -g corepack@latest
+RUN corepack enable
+
+# 1. Fichiers de workspace (pour la résolution pnpm)
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
+COPY apps/s01-partner-referential/package.json apps/s01-partner-referential/
+COPY libs ./libs
+
+# 2. Install complet du workspace (SANS --filter) :
+#    garantit que node_modules et le store .pnpm existent,
+#    et évite les surprises de --frozen-lockfile en mode filtré.
+RUN corepack enable && corepack prepare pnpm@12.6.0 --activate
+#RUN pnpm install --frozen-lockfile
+RUN pnpm install
+
+# 3. Sources du service
+COPY apps/s01-partner-referential ./apps/s01-partner-referential
+WORKDIR /app/apps/s01-partner-referential
+RUN apk add --no-cache openssl
+# 4. Build + génération Prisma
+RUN pnpm --filter s01-partner-referential build \
+ && pnpm --filter s01-partner-referential exec prisma generate
+
+# 5. Extraction autonome via pnpm deploy (app + deps prod + libs workspace)
+
+#RUN pnpm --prod deploy --legacy /out/s01
+RUN pnpm --filter s01-partner-referential deploy --prod --legacy /out/s01
+#RUN rm -rf /out/s01 \
+#&& RUN pnpm --filter s01-partner-referential deploy --prod  /out/s01
+# ---------- cible migrate (pour Compose: build.target=migrate) ----------
+FROM build AS migrate
+WORKDIR /app/apps/s01-partner-referential
+CMD ["npx", "prisma", "migrate", "deploy"]
+# ---------- étape 2 : runtime ----------
+FROM node:23-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /out/s01 ./
+EXPOSE 3001
+CMD ["node", "dist/server.js"]

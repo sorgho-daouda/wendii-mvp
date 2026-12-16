@@ -1,0 +1,59 @@
+# syntax=docker/dockerfile:1.7
+
+FROM node:22-alpine AS build
+WORKDIR /app
+RUN mkdir -p ./apps/s03-capacity-ledger
+RUN npm install -g corepack@latest \
+ && corepack enable \
+ && corepack prepare pnpm@9.15.0 --activate
+
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
+COPY apps/s03-capacity-ledger/package.json ./apps/s03-capacity-ledger/
+COPY libs ./libs
+
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install 
+    #pnpm install --frozen-lockfile
+
+COPY apps/s03-capacity-ledger ./apps/s03-capacity-ledger
+
+# 1. Génère le client Prisma (sortie par défaut : node_modules/.prisma/client)
+# 2. Compile
+# 3. Extrait le package autonome
+WORKDIR /app/apps/s03-capacity-ledger
+RUN pnpm --filter s03-capacity-ledger exec prisma generate \
+ && pnpm --filter s03-capacity-ledger build \
+ && pnpm --filter s03-capacity-ledger deploy --prod /out/s03
+
+# 4. Copie EXPLICITE du client Prisma dans le deploy output
+#    (pnpm deploy --prod n'inclut pas .prisma car ce n'est pas une dépendance déclarée)
+RUN set -eux; \
+    if [ -d /app/apps/s03-capacity-ledger/node_modules/.prisma ]; then \
+      cp -r /app/apps/s03-capacity-ledger/node_modules/.prisma /out/s03/node_modules/; \
+    elif [ -d /app/node_modules/.prisma ]; then \
+      cp -r /app/node_modules/.prisma /out/s03/node_modules/; \
+    else \
+      echo "ERREUR: .prisma introuvable après generate"; exit 1; \
+    fi
+
+# 5. Vérification finale
+RUN test -f /out/s03/dist/server.js \
+ || (echo "dist absent" && exit 1)
+RUN test -f /out/s03/node_modules/.prisma/client/index.js \
+ || (echo "client Prisma absent du deploy" && exit 1)
+RUN test -d /out/s03/node_modules/@prisma/client \
+ || (echo "@prisma/client absent du deploy" && exit 1)
+
+# ---------- cible migrate ----------
+FROM build AS migrate
+WORKDIR /app/apps/s03-capacity-ledger
+CMD ["npx", "prisma", "migrate", "deploy"]
+
+# ---------- runtime ----------
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+USER node
+COPY --from=build --chown=node:node /out/s03 ./
+EXPOSE 3003
+CMD ["node", "dist/server.js"]

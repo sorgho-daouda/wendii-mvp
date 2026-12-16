@@ -1,0 +1,36 @@
+// apps/s02-leader-registry/src/plugins/error.plugin.ts
+import fp from 'fastify-plugin';
+import type { FastifyPluginAsync } from 'fastify';
+import { ZodError } from 'zod';
+import { ConflictError } from '../domain/errors.js';
+
+const plugin: FastifyPluginAsync = async (app) => {
+  app.setErrorHandler((err, req, reply) => {
+    req.log.error({ err }, 'Erreur requête');
+
+    if (err instanceof ZodError) {
+      return reply.status(400).send({
+        error: 'VALIDATION_ERROR',
+        details: err.flatten(),
+        requestId: req.correlationId,
+      });
+    }
+
+    if (err instanceof ConflictError) {
+      return reply.status(409).send({
+        error: 'CONFLICT',
+        message: err.message,
+        requestId: req.correlationId,
+      });
+    }
+
+    const status = err.statusCode ?? 500;
+    return reply.status(status).send({
+      error: err.code ?? 'INTERNAL_ERROR',
+      message: status >= 500 ? 'Erreur interne' : err.message,
+      requestId: req.correlationId,
+    });
+  });
+};
+
+export default fp(plugin, { name: 'error' });

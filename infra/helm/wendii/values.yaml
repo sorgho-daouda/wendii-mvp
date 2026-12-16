@@ -1,0 +1,84 @@
+# ============================================================================
+# Valeurs par défaut — Phase 0
+# ============================================================================
+
+global:
+  imageRegistry: registry.wendii.local
+  imagePullPolicy: IfNotPresent
+  imageTag: "0.1.0"
+  namespace: wendii
+
+  # Auth — pointent vers Keycloak
+  keycloak:
+    url: "https://auth.wendii.local"
+    realm: "wendii"
+    audience: "s21-bff"
+
+  # Bus
+  rabbitmq:
+    url: "amqp://guest:guest@rabbitmq:5672"
+    exchange: "wendii.events"
+
+  # OTel
+  otel:
+    endpoint: "http://otel-collector.observability:4318"
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# --- Services ---
+s01:
+  enabled: true
+  replicaCount: 2
+  port: 3001
+  databaseSecretName: "s01-db-credentials"
+
+s02:
+  enabled: true
+  replicaCount: 2
+  port: 3002
+  databaseSecretName: "s02-db-credentials"
+
+s03:
+  enabled: true
+  replicaCount: 2
+  port: 3003
+  databaseSecretName: "s03-db-credentials"
+
+s17:
+  enabled: true
+  replicaCount: 2
+  port: 3017
+  databaseSecretName: "s17-db-credentials"
+
+s20:
+  enabled: true
+  replicaCount: 2
+  port: 3020
+  databaseSecretName: "s20-db-credentials"
+  webhookSecretName: "s20-webhook-secret"
+
+s21:
+  enabled: true
+  replicaCount: 2
+  port: 3000
+  databaseSecretName: "s21-db-credentials"
+
+s22:
+  enabled: true
+  replicaCount: 2
+  port: 443
+  tlsSecretName: "s22-tls"
+  service:
+    type: LoadBalancer
+
+# --- Jobs de migration (un par service) ---
+migrations:
+  enabled: true
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600

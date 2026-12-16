@@ -1,0 +1,41 @@
+{{- if .Values.migrations.enabled }}
+{{- range $name := list "s01" "s02" "s03" "s17" "s20" "s21" }}
+{{- $svc := index $.Values $name }}
+{{- if $svc.enabled }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "wendii.fullname" (dict "Release" $.Release "component" (printf "%s-migrate" $name)) }}
+  namespace: {{ $.Values.global.namespace }}
+  labels:
+    {{- include "wendii.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ printf "%s-migrate" $name }}
+  annotations:
+    # Forcer l'exécution avant les Deployments qui en dépendent (par convention)
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: {{ $.Values.migrations.backoffLimit }}
+  ttlSecondsAfterFinished: {{ $.Values.migrations.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "wendii.selectorLabels" (dict "Release" $.Release "component" (printf "%s-migrate" $name)) | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: migrate
+          image: "{{ $.Values.global.imageRegistry }}/{{ $name }}-{{ dict "s01" "partner-referential" "s02" "leader-registry" "s03" "capacity-ledger" "s17" "audit" "s20" "integration-gateway" "s21" "ux-service" | get $name }}:{{ $.Values.global.imageTag }}"
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          command: ["npx", "prisma", "migrate", "deploy"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $svc.databaseSecretName }}
+                  key: url
+{{- end }}
+{{- end }}
+{{- end }}

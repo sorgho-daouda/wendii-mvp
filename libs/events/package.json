@@ -1,0 +1,29 @@
+{
+  "name": "@wendii/events",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./outbox": "./dist/outbox/index.js",
+    "./consumer": "./dist/consumer/index.js",
+    "./rabbitmq": "./dist/rabbitmq/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -w -p tsconfig.json",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@wendii/logger": "*",
+    "amqplib": "^0.10.3",
+    "uuid": "^9.0.0",
+    "zod": "^3.22.4"
+  },
+  "devDependencies": {
+    "@types/amqplib": "^0.10.4",
+    "typescript": "^5.4.0"
+  }
+}

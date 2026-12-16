@@ -1,0 +1,45 @@
+# infra/docker/docker-compose.yml
+version: '3.9'
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: wendii
+      POSTGRES_PASSWORD: wendii_dev
+    ports: ['5433:5433']
+    volumes: ['./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql']
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports: ['5672:5672', '15672:15672']
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0
+    command: start-dev
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+    ports: ['8080:8080']
+
+  temporal:
+    image: temporalio/auto-setup:latest
+    ports: ['7233:7233']
+
+  vault:
+    image: hashicorp/vault:1.15
+    cap_add: [IPC_LOCK]
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: root
+    ports: ['8200:8200']
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    ports: ['4317:4317', '4318:4318']
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports: ['9090:9090']
+
+  grafana:
+    image: grafana/grafana:latest
+    ports: ['3000:3000']

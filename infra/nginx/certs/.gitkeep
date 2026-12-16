@@ -1,0 +1,8 @@
+# Les certificats TLS (tls.crt, tls.key) sont générés localement et
+# exclus par .gitignore. Génération :
+#   openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+#     -keyout tls.key -out tls.crt \
+#     -subj "/CN=localhost" \
+#     -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+#
+# En production, cert-manager (K8s) fournit les certificats.

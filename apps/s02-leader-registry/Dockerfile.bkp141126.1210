@@ -1,0 +1,24 @@
+FROM node:23-alpine AS build
+WORKDIR /app
+RUN npm install -g corepack@latest
+RUN corepack enable
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
+COPY apps/s02-leader-registry/package.json apps/s02-leader-registry/
+COPY libs ./libs
+#RUN pnpm install --frozen-lockfile
+RUN corepack enable && corepack prepare pnpm@12.6.0 --activate
+RUN pnpm install 
+COPY apps/s02-leader-registry ./apps/s02-leader-registry
+
+RUN pnpm --filter s02-leader-registry build \
+&& pnpm --filter s02-leader-registry exec prisma generate 
+
+WORKDIR /app/apps/s02-leader-registry
+RUN pnpm --filter s02-leader-registry deploy --prod --legacy /out/s02
+
+FROM node:23-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /out/s02 ./
+EXPOSE 3002
+CMD ["node", "dist/server.js"]

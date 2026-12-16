@@ -1,0 +1,192 @@
+// apps/s01-partner-referential/prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+//  output   = "../src/generated/prisma"
+binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Référentiel des acteurs
+// ---------------------------------------------------------------------------
+
+model Partner {
+  id            String   @id @default(uuid())
+  code          String   @unique            // ex: ins_alpha
+  name          String
+  type          String                       // ASSUREUR, REASSUREUR, APPORTEUR
+  status        String   @default("ACTIVE")  // ACTIVE, SUSPENDED, RETIRED
+  groupId       String?  @map("group_id")    // pour conflits RG-28
+  isApporteur   Boolean  @default(false) @map("is_apporteur")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  appetites     PartnerAppetite[]
+  treaties      PartnerTreaty[]
+  conflicts     PartnerConflict[]
+  leaders       LeaderRegistryEntry[]
+
+  @@map("partner")
+}
+
+// Appétit par branche / catégorie CIMA / garantie (détermine SC-D)
+model PartnerAppetite {
+  id             String   @id @default(uuid())
+  partnerId      String   @map("partner_id")
+  branch         String                       // ex: "8" (automobile)
+  category       String                       // ex: "3"
+  guarantee      String                       // code garantie
+  retention      Decimal  @db.Decimal(18, 2)  // rétention
+  treatyCapacity Decimal  @db.Decimal(18, 2)  // traité automatique
+  autoCapacity   Decimal  @db.Decimal(18, 2)  // CAP_AUTO = retention + treaty
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  partner Partner @relation(fields: [partnerId], references: [id])
+
+  @@unique([partnerId, branch, category, guarantee])
+  @@index([branch, category, guarantee, active])
+  @@map("partner_appetite")
+}
+
+// Traités de réassurance (RG-12, P7a)
+model PartnerTreaty {
+  id           String   @id @default(uuid())
+  partnerId    String   @map("partner_id")
+  branch       String
+  type         String                       // QUOTE_PART, EXCEDENT
+  limits       Json                          // limites, exclusions
+  activeFrom   DateTime @map("active_from")
+  activeTo     DateTime? @map("active_to")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  partner Partner @relation(fields: [partnerId], references: [id])
+
+  @@index([partnerId, branch])
+  @@map("partner_treaty")
+}
+
+// Registre des apériteurs leaders (RG-01)
+model LeaderRegistryEntry {
+  id         String   @id @default(uuid())
+  partnerId  String   @map("partner_id")
+  branch     String
+  category   String
+  active     Boolean  @default(true)
+  designatedAt DateTime @default(now()) @map("designated_at")
+  designatedBy String   @map("designated_by") // instance de gouvernance
+
+  partner Partner @relation(fields: [partnerId], references: [id])
+
+  @@unique([partnerId, branch, category])
+  @@index([branch, category, active])
+  @@map("leader_registry_entry")
+}
+
+// Conflits d'intérêts déclarés en P0 (RG-28)
+model PartnerConflict {
+  id           String   @id @default(uuid())
+  partnerId    String   @map("partner_id")
+  linkedEntity String   @map("linked_entity") // groupe, participation croisée
+  type         String                        // ENTITY_LINK, APPORTEUR, DECLARED
+  description  String?
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  partner Partner @relation(fields: [partnerId], references: [id])
+
+  @@index([partnerId])
+  @@map("partner_conflict")
+}
+
+// ---------------------------------------------------------------------------
+// Paramètres v2.3 (fenêtre, tirage, plafond, fast-track, délais, seuils)
+// ---------------------------------------------------------------------------
+
+model Parameter {
+  id        String   @id @default(uuid())
+  code      String   // FENETRE_EGALITE_LEADERSHIP, PLAFOND_LEADERSHIPS_ACTIFS...
+  branch    String?  // null = global
+  value     Json
+  version   Int      @default(1)
+  active    Boolean  @default(true)
+  createdBy String   @map("created_by")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([code, branch, version])
+  @@index([code, branch, active])
+  @@map("parameter")
+}
+
+// Budget de délai par branche (RG-31)
+model DelayBudget {
+  id        String   @id @default(uuid())
+  branch    String
+  code      String   // DELAI_RESPONSE_LEADERSHIP, DELAI_COTATION_LEADER...
+  value     Int      // minutes
+  version   Int      @default(1)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([branch, code, version])
+  @@index([branch, active])
+  @@map("delay_budget")
+}
+
+// Règle de cohérence RG-31 (formule f(délais élémentaires))
+model CoherenceRule {
+  id          String   @id @default(uuid())
+  code        String   @unique   // ex: RG-31-DELAI_SCENARIOS
+  expression  String              // "DELAI_RESPONSE_LEADERSHIP * NB_VAGUES + FENETRE + DELAI_COTATION_LEADER"
+  description String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@map("coherence_rule")
+}
+
+// Campagne de revue annuelle des paramètres structurants
+model ReviewCampaign {
+  id          String    @id @default(uuid())
+  code        String    @unique   // REVIEW_2026
+  status      String    @default("DRAFT") // DRAFT, OPEN, COMPLETED
+  scheduledAt DateTime  @map("scheduled_at")
+  completedAt DateTime? @map("completed_at")
+  createdBy   String    @map("created_by")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  items ReviewItem[]
+
+  @@map("review_campaign")
+}
+
+model ReviewItem {
+  id           String   @id @default(uuid())
+  campaignId   String   @map("campaign_id")
+  parameterCode String  @map("parameter_code")
+  branch       String?
+  decision     String?  // KEPT, CHANGED
+  decidedBy    String?  @map("decided_by")
+  decidedAt    DateTime? @map("decided_at")
+
+  campaign ReviewCampaign @relation(fields: [campaignId], references: [id])
+
+  @@index([campaignId])
+  @@map("review_item")
+}
+
+// Outbox transactionnel
+model OutboxEntry {
+  id          String    @id @default(uuid())
+  eventType   String    @map("event_type")
+  subject     String
+  payload     String
+  createdAt   DateTime  @default(now()) @map("created_at")
+  publishedAt DateTime? @map("published_at")
+
+  @@index([publishedAt])
+  @@map("outbox_entry")
+}

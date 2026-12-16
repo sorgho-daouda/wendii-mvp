@@ -1,0 +1,164 @@
+{
+  "realm": "wendii",
+  "enabled": true,
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "accessTokenLifespan": 1800,
+  "ssoSessionIdleTimeout": 3600,
+  "ssoSessionMaxLifespan": 36000,
+  "roles": {
+    "realm": [
+      { "name": "usager", "description": "Usager du portail (particulier ou entreprise)" },
+      { "name": "apporteur", "description": "Courtier, agent, bancassureur" },
+      { "name": "assureur", "description": "Assureur ou réassureur partenaire" },
+      { "name": "regulateur", "description": "Autorité de régulation" },
+      { "name": "gouvernance", "description": "Instance de gouvernance de l'écosystème" },
+      { "name": "admin", "description": "Administrateur Wendii" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "s21-bff",
+      "name": "Portail S21 (BFF)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": [
+        "http://localhost:3000/*",
+        "https://localhost:8443/*",
+        "https://hub.wendii.local/*"
+      ],
+      "webOrigins": ["http://localhost:3000", "https://localhost:8443", "https://hub.wendii.local"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "partner_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "partner_id",
+            "claim.name": "partner_id",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "s01-partner-referential",
+      "name": "Service S01",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "publicClient": false,
+      "secret": "dev-s01-secret-change-me",
+      "standardFlowEnabled": false
+    },
+    {
+      "clientId": "s02-leader-registry",
+      "name": "Service S02",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "publicClient": false,
+      "secret": "dev-s02-secret-change-me",
+      "standardFlowEnabled": false
+    },
+    {
+      "clientId": "s03-capacity-ledger",
+      "name": "Service S03",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "publicClient": false,
+      "secret": "dev-s03-secret-change-me",
+      "standardFlowEnabled": false
+    },
+    {
+      "clientId": "s17-audit",
+      "name": "Service S17",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "publicClient": false,
+      "secret": "dev-s17-secret-change-me",
+      "standardFlowEnabled": false
+    },
+    {
+      "clientId": "s20-integration-gateway",
+      "name": "Service S20",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "publicClient": false,
+      "secret": "dev-s20-secret-change-me",
+      "standardFlowEnabled": false
+    }
+  ],
+  "users": [
+    {
+      "username": "test.usager",
+      "enabled": true,
+      "email": "test.usager@wendii.local",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "Usager",
+      "credentials": [{ "type": "password", "value": "Test1234!", "temporary": false }],
+      "realmRoles": ["usager"]
+    },
+    {
+      "username": "test.apporteur",
+      "enabled": true,
+      "email": "test.apporteur@wendii.local",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "Apporteur",
+      "credentials": [{ "type": "password", "value": "Test1234!", "temporary": false }],
+      "realmRoles": ["apporteur"]
+    },
+    {
+      "username": "test.assureur",
+      "enabled": true,
+      "email": "test.assureur@wendii.local",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "Assureur",
+      "attributes": { "partner_id": ["ins_alpha"] },
+      "credentials": [{ "type": "password", "value": "Test1234!", "temporary": false }],
+      "realmRoles": ["assureur"]
+    },
+    {
+      "username": "test.regulateur",
+      "enabled": true,
+      "email": "test.regulateur@wendii.local",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "Regulateur",
+      "credentials": [{ "type": "password", "value": "Test1234!", "temporary": false }],
+      "realmRoles": ["regulateur"]
+    },
+    {
+      "username": "test.admin",
+      "enabled": true,
+      "email": "test.admin@wendii.local",
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "Admin",
+      "credentials": [{ "type": "password", "value": "Test1234!", "temporary": false }],
+      "realmRoles": ["admin", "gouvernance"]
+    }
+  ]
+}

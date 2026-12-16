@@ -1,0 +1,13 @@
+{
+  "name": "s22-auth-validator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "fastify": "^4.28.1",
+    "jsonwebtoken": "^9.0.2",
+    "jwks-rsa": "^3.1.0",
+    "pino": "^9.4.0",
+    "zod": "^4.6.7"
+  }
+}

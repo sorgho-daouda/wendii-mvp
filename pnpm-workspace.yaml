@@ -1,0 +1,6 @@
+allowBuilds:
+  esbuild: true
+  workerd: false
+permissions:
+  prisma:
+    skills: false

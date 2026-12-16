@@ -1,0 +1,12 @@
+apiVersion: v2
+name: wendii
+description: Hub Digital Wendii — Phase 0 (socle microservices)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - wendii
+  - insurance
+  - microservices
+maintainers:
+  - name: Wendii Platform Team
